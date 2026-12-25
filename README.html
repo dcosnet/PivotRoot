@@ -1,0 +1,612 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Pivot Root: A VPS Strategy</title>
+<meta name="author" content="Jeremy Anderson">
+<meta name="description" content="Install Source Mage on a rented server from the provider's own Linux, then turn it into a fallback root sharing one /srv.">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<!-- ═══════════════ COVER ═══════════════ -->
+<section class="cover">
+  <div class="grid-bg"></div>
+  <div class="slab"></div>
+  <div class="inner">
+    <div class="mast"><span>FIELD&nbsp;MANUAL</span><span class="date">DECEMBER&nbsp;2026</span></div>
+    <h1>PIV<span class="o">O</span>T<br>ROOT</h1>
+    <div class="kicker">A&nbsp;VPS&nbsp;STRATEGY</div>
+    <div class="deck">Use the provider's own Linux as a stepping stone to install Source Mage on a rented server — then turn the stone into a fallback root that shares one&nbsp;<code>/srv</code>.</div>
+
+    <div class="lower">
+      <div class="term"><span class="bar"><b class="on"></b><b></b><b></b>&nbsp; ROOT@VPS — CONSOLE</span><span class="body"><span class="p">vps:~$</span> systemd-detect-virt
+kvm
+<span class="p">vps:~$</span> tar xJf smgl-test-0.63.tar.xz -C /mnt/smgl
+<span class="p">vps:~$</span> chroot /mnt/smgl
+<span class="p">vps:/#</span> cast -r linux
+<span class="p">vps:/#</span> grub-install /dev/vda
+Installation finished. No error reported.
+<span class="p">vps:/#</span> reboot
+<span class="dim">[</span><span class="ok"> OK </span><span class="dim">]</span> Reached target Source Mage.
+<span class="p">vps:~#</span> findmnt -no SOURCE /
+/dev/vda2</span></div>
+      <div class="toc">
+        <div class="head">IN&nbsp;THIS&nbsp;ISSUE</div>
+        <div class="item"><span class="n">01</span><span>The chroot tarball: a distro from one archive</span></div>
+        <div class="item"><span class="n">02</span><span>The hostile takeover of the bootloader</span></div>
+        <div class="item"><span class="n">03</span><span>Two roots, one <code>/srv</code>: dual-boot by design</span></div>
+        <div class="item"><span class="n">04</span><span>Arm &amp; disarm: a fallback for failed boots</span></div>
+      </div>
+    </div>
+  </div>
+  <div class="credit">
+    <div class="who">Jeremy&nbsp;Anderson&nbsp;&nbsp;·&nbsp;&nbsp;info@dcos.net</div>
+    <div class="sites">DCOS.NET&nbsp;&nbsp;—&nbsp;&nbsp;OSCILLATEOS.ORG&nbsp;&nbsp;—&nbsp;&nbsp;OSCILLATELABS.ORG</div>
+    <div class="lic">©&nbsp;2026&nbsp;JEREMY&nbsp;ANDERSON&nbsp;&nbsp;·&nbsp;&nbsp;CC-BY-SA&nbsp;3.0&nbsp;OR&nbsp;GREATER</div>
+  </div>
+</section>
+
+<!-- ═══════════════ OPENER ═══════════════ -->
+<section class="opener">
+  <div class="eyebrow">Field manual · Servers</div>
+  <h1>Pivot Root:<br>A VPS Strategy</h1>
+  <p class="standfirst">Boot whatever image the VPS company offers, build Source Mage into a second partition from <em>inside</em> it, take the bootloader away from it — then replace it with a second Source Mage root that serves as a fallback, the two sharing one <code>/srv</code> partition.</p>
+  <div class="byline"><b>Jeremy Anderson</b> &nbsp;·&nbsp; {{EMAIL}} &nbsp;·&nbsp; dcos.net — oscillateos.org — oscillatelabs.org</div>
+
+  <div class="cols">
+    <p class="lede"><span class="drop">T</span>he name, <strong>pivot root</strong>, has nothing to do with the <code>pivot_root(2)</code> syscall. It means using one installed system as a stepping stone for installing another, then pivoting again to turn the stepping stone into a spare.</p>
+    <p>Most providers have no Source Mage image, and not all of them let you boot a custom ISO. Their own template always installs. So you let it — and then you take the machine away from it, one partition at a time.</p>
+    <p>The stepping stone is a safety net: until Source Mage boots, the provider's system is still the default. And at the end, a second root on the same disk is a fallback that boots in seconds, with the data on <code>/srv</code> intact.</p>
+    <p><strong>About the commands.</strong> This procedure is verified working: it was performed on a live VPS before this guide was written. Version-specific details drift — chroot image names, kernel versions, interface names — so check them against current releases before you start, and read each block before pasting it, above all the ones marked <strong>caution</strong>. Section 10 records what the written commands were cross-checked against.</p>
+  </div>
+
+  <div class="pull"><span class="q">“</span>Install the provider's Linux. Build the real system beside it. Take its bootloader. Then turn what is left into your spare.<span class="q">”</span></div>
+</section>
+
+<!-- ═══════════════ 1 ═══════════════ -->
+<h2 data-short="The idea" style="margin-top:4mm"><span class="num">01 — THE IDEA</span>Five moves, two roots, one disk</h2>
+
+<ol class="steps">
+  <li>Install whatever Linux the VPS company offers — Debian here — but partition the disk yourself so there is room for a second system.</li>
+  <li>From inside Debian, unpack Source Mage into partition 2 and finish the install in a chroot.</li>
+  <li>Add a Source Mage entry to Debian's GRUB and boot it.</li>
+  <li>From the running Source Mage, install its own GRUB over Debian's: the “hostile takeover”. Debian is no longer needed from here on.</li>
+  <li>Empty partition 1 and install a prebuilt Source Mage there too. It becomes a fallback root, and anything under <code>/srv</code> is available to both.</li>
+</ol>
+
+<div class="fig">
+  <div class="disk">
+    <div class="d1"><span class="dev">vda1</span><span class="role">~100 GiB · Debian → fallback</span></div>
+    <div class="d2"><span class="dev">vda2</span><span class="role">~100 GiB · primary · owns GRUB</span></div>
+    <div class="d3"><span class="dev">vda3</span><span class="role">16 GiB · swap</span></div>
+    <div class="d4"><span class="dev">vda4</span><span class="role">remainder · shared /srv</span></div>
+  </div>
+  <div class="cap"><b>FIG. 1</b>The final layout. The disk is <code>/dev/vda</code> throughout — substitute yours.</div>
+</div>
+
+<table>
+  <thead><tr><th>Partition</th><th>Size</th><th>Mounted on the primary</th><th>Mounted on the fallback</th><th>Role</th></tr></thead>
+  <tbody>
+    <tr><td><code>/dev/vda1</code></td><td>~100 GiB</td><td><code>/mnt/fallback</code> (not automatic)</td><td><code>/</code></td><td>Debian at first; Source Mage fallback at the end</td></tr>
+    <tr><td><code>/dev/vda2</code></td><td>~100 GiB</td><td><code>/</code></td><td><code>/mnt/primary</code> (not automatic)</td><td>Primary Source Mage; owns the bootloader</td></tr>
+    <tr><td><code>/dev/vda3</code></td><td>16 GiB</td><td>swap</td><td>swap</td><td>Shared swap</td></tr>
+    <tr><td><code>/dev/vda4</code></td><td>remainder</td><td><code>/srv</code></td><td><code>/srv</code></td><td>Shared service data</td></tr>
+  </tbody>
+</table>
+
+<div class="fig">
+  <div class="stages">
+    <div class="stage"><div class="sn">1</div><div class="st">Stepping stone</div><dl><dt>GRUB in MBR</dt><dd>Debian</dd><dt>grub.cfg from</dt><dd>partition 1</dd><dt>Default boot</dt><dd>Debian</dd></dl></div>
+    <div class="stage"><div class="sn">2</div><div class="st">First pivot</div><dl><dt>GRUB in MBR</dt><dd>Debian</dd><dt>grub.cfg from</dt><dd>partition 1</dd><dt>Default boot</dt><dd>Debian (Source Mage is a menu entry)</dd></dl></div>
+    <div class="stage hot"><div class="sn">3</div><div class="st">Hostile takeover</div><dl><dt>GRUB in MBR</dt><dd>Source Mage</dd><dt>grub.cfg from</dt><dd>partition 2</dd><dt>Default boot</dt><dd>Source Mage</dd></dl></div>
+    <div class="stage hot"><div class="sn">4</div><div class="st">Second pivot</div><dl><dt>GRUB in MBR</dt><dd>Source Mage</dd><dt>grub.cfg from</dt><dd>partition 2</dd><dt>Default boot</dt><dd>Source Mage (fallback is a menu entry)</dd></dl></div>
+  </div>
+  <div class="cap"><b>FIG. 2</b>How the boot chain moves, stage by stage.</div>
+</div>
+
+<!-- ═══════════════ 2 ═══════════════ -->
+<h2 data-short="Before you start"><span class="num">02 — BEFORE YOU START</span>Know the machine you rented</h2>
+
+<p>Run these on the provider's system once it is up, and keep the output:</p>
+<pre><code>systemd-detect-virt            <span class="c"># must print kvm, xen, vmware ... — not lxc or openvz</span>
+[ -d /sys/firmware/efi ] &amp;&amp; echo UEFI || echo BIOS
+lsblk -o NAME,SIZE,TYPE,FSTYPE,LABEL,MOUNTPOINTS
+ip -4 addr show scope global   <span class="c"># address, prefix, interface name</span>
+ip route show default          <span class="c"># gateway</span>
+cat /etc/resolv.conf           <span class="c"># DNS servers</span>
+grep -o -w -E 'avx2|bmi1|bmi2|fma|f16c|movbe|adx' /proc/cpuinfo | sort -u | tr '\n' ' '; echo</code></pre>
+
+<div class="cols">
+<ul>
+  <li><strong>Full virtualisation is mandatory.</strong> You will boot your own kernel from the disk, which container-based VPS products (OpenVZ, LXC) do not allow.</li>
+  <li><strong>Console access.</strong> The provider's VNC, noVNC or serial console is the only way to see the GRUB menu and to recover from a kernel that does not boot; SSH only exists after a successful boot. Also find out where the provider keeps its rescue mode.</li>
+  <li><strong>Boot mode.</strong> This guide assumes BIOS with an MBR partition table, the common case on VPS. UEFI differences are summarised at the end of Stage 1.</li>
+  <li><strong>CPU flags.</strong> Needed in Stage 4: a prebuilt Source Mage only runs on a CPU that supports the instruction set it was compiled for.</li>
+  <li><strong>Conventions.</strong> Commands run as root. Addresses are from the documentation ranges (<code>192.0.2.x</code>), the interface is <code>ens3</code>, the hostname <code>vps.example.org</code>.</li>
+  <li><strong>Time.</strong> Stage 2 compiles a toolchain and a kernel on the VPS, which takes hours on a small instance. If you already have a built Source Mage tree, see the shortcut at the start of Stage 2.</li>
+</ul>
+</div>
+
+<!-- ═══════════════ 3 ═══════════════ -->
+<h2 data-short="Stage 1 · Stepping stone"><span class="num">03 — STAGE 1</span>Partition and install the stepping stone</h2>
+
+<p>Any Linux the provider offers will serve; only <code>mount</code>, <code>tar</code> and a GRUB are needed from it. Debian is used here because that is what the provider supplied. In the installer's manual partitioning, set the table up like this:</p>
+
+<table>
+  <thead><tr><th>#</th><th>Size</th><th>Type</th><th>Filesystem</th><th>Mount point in the installer</th></tr></thead>
+  <tbody>
+    <tr><td>1</td><td>100 GiB</td><td>primary</td><td>ext4</td><td><code>/</code></td></tr>
+    <tr><td>2</td><td>100 GiB</td><td>primary</td><td>ext4, or leave unformatted</td><td>none (“do not use”)</td></tr>
+    <tr><td>3</td><td>16 GiB</td><td>primary</td><td>swap</td><td>swap</td></tr>
+    <tr><td>4</td><td>Remainder</td><td>primary</td><td>ext4</td><td><code>/srv</code></td></tr>
+  </tbody>
+</table>
+
+<p>Install GRUB to the master boot record of the whole disk (<code>/dev/vda</code>), not to a partition. The same layout from a rescue system, for reference or if the installer is not available:</p>
+
+<pre><code>parted -s /dev/vda -- \
+  mklabel msdos \
+  mkpart primary ext4       1MiB   100GiB \
+  mkpart primary ext4       100GiB 200GiB \
+  mkpart primary linux-swap 200GiB 216GiB \
+  mkpart primary ext4       216GiB 100%
+
+mkfs.ext4 -L pivot1     /dev/vda1
+mkfs.ext4 -L sourcemage /dev/vda2
+mkswap     -L swap      /dev/vda3
+mkfs.ext4 -L srv        /dev/vda4</code></pre>
+
+<ul>
+  <li>Partition 1 starts at 1 MiB so that sectors 1 to 2047 stay free: on a BIOS system GRUB embeds its core image in that gap.</li>
+  <li>An MBR partition table allows exactly four primary partitions, and this layout uses all of them. Resizing later means moving partitions, so choose the sizes now. Source Mage compiles everything on the box, so each root carries its own sources, build trees and installed files; that is what the 100 GiB are for.</li>
+  <li>If the provider only offers templates that auto-partition the whole disk, install Debian by hand from the rescue system (<code>debootstrap</code>) or from a custom ISO. That is outside this guide.</li>
+</ul>
+
+<div class="side">
+  <div class="tag">Sidebar · UEFI hosts</div>
+  <p>The disk needs a GPT label and an EFI system partition (FAT32) besides the four data partitions; GPT has no four-primary limit, so the layout survives. Source Mage's <code>grub2</code> is then cast for the <code>x86_64-efi</code> platform (the spell asks; the official guide uses <code>cast -r grub2 efibootmgr</code>), the ESP is mounted at <code>/boot/efi</code>, and the install command is <code>grub-install --bootloader-id=SMGL --recheck</code> instead of <code>grub-install /dev/vda</code>.</p>
+  <p>The “takeover” of Stage 3 then consists of putting the <code>SMGL</code> entry first in the firmware's boot order (<code>efibootmgr -o ...</code>). Menu entries use <code>hd0,gpt1</code> to <code>hd0,gpt4</code>. Ask the provider whether custom boot entries survive a reboot; some panels reset them.</p>
+</div>
+
+<div class="side">
+  <div class="tag">Sidebar · Serial-only consoles</div>
+  <p>If the panel offers no VGA screen, add <code>console=ttyS0,115200</code> to every kernel command line and a <code>ttyS0</code> line to <code>/etc/inittab</code> (next to the <code>tty1</code> ones), or you will be booting blind.</p>
+</div>
+
+<!-- ═══════════════ 4 ═══════════════ -->
+<h2 data-short="Stage 2 · First pivot"><span class="num">04 — STAGE 2</span>First pivot into partition 2</h2>
+
+<div class="side dark">
+  <div class="tag">Shortcut</div>
+  <p>If you already have a built Source Mage tree (see 6.2), you can unpack that into <code>/mnt/smgl</code> instead of the official chroot image and continue at 4.3; only the per-machine files need attention. The full build below is the route that needs nothing but the VPS itself.</p>
+</div>
+
+<h3><span class="num">4.1</span>Unpack the Source Mage chroot image</h3>
+<p>This follows the official chroot install guide. Use the <em>test</em> image: the download page warns that the stable one is old and painful to upgrade from. Check that page for the current timestamp; the name below was current when this was written.</p>
+<pre><code><span class="c"># On Debian, as root</span>
+apt update &amp;&amp; apt install -y wget xz-utils ca-certificates
+
+<span class="c"># Only if partition 2 was left unformatted in the installer:</span>
+mkfs.ext4 -L sourcemage /dev/vda2
+
+mkdir -p /mnt/smgl
+mount /dev/vda2 /mnt/smgl
+
+cd /root
+IMG=smgl-test-0.63-20251212_1200-basesystem-x86_64.tar.xz
+wget "http://download.sourcemage.org/image/official/test/$IMG"{,.sha512,.sig}
+sha512sum -c "$IMG.sha512"
+gpg --verify "$IMG.sig"        <span class="c"># needs the project's signing key in your keyring</span>
+
+tar xJf "/root/$IMG" --xattrs-include='*.*' --numeric-owner -C /mnt/smgl</code></pre>
+
+<h3><span class="num">4.2</span>Enter the chroot</h3>
+<pre><code>mount --bind /dev  /mnt/smgl/dev
+mount --bind /sys  /mnt/smgl/sys
+mount -t proc none /mnt/smgl/proc
+mount -t devpts none /mnt/smgl/dev/pts
+
+chroot /mnt/smgl
+export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"</code></pre>
+
+<h3><span class="num">4.3</span>Base configuration</h3>
+<p>All of this happens inside the chroot.</p>
+<pre><code>passwd root                     <span class="c"># mandatory: the image ships without a root password</span>
+echo vps.example.org &gt; /etc/hostname</code></pre>
+
+<div class="fname">/etc/hosts</div>
+<pre class="file"><code>127.0.0.1	localhost
+127.0.1.1	vps.example.org
+::1		localhost</code></pre>
+
+<p><code>/etc/network/interfaces</code>, with the values recorded in section 2 (DNS servers go in <code>/etc/resolv.conf</code>, which the image already fills with public resolvers):</p>
+<div class="fname">/etc/network/interfaces</div>
+<pre class="file"><code>auto lo
+iface lo inet loopback
+
+auto ens3
+iface ens3 inet static
+    address 192.0.2.10/24
+    gateway 192.0.2.1</code></pre>
+
+<p><code>/etc/fstab</code> — keep the four virtual-filesystem lines that are already in the file, because Source Mage's boot scripts mount them from here:</p>
+<div class="fname">/etc/fstab</div>
+<pre class="file"><code>proc       /proc          proc    defaults         0 0
+sysfs      /sys           sysfs   defaults         0 0
+devpts     /dev/pts       devpts  gid=5,mode=620   0 0
+tmpfs      /dev/shm       tmpfs   defaults         0 0
+
+/dev/vda2  /              ext4    defaults,noatime  0 1
+/dev/vda3  none           swap    sw               0 0
+/dev/vda4  /srv           ext4    defaults,noatime  0 2
+/dev/vda1  /mnt/fallback  ext4    noauto,noatime   0 2</code></pre>
+
+<h3><span class="num">4.4</span>Sorcery, toolchain, kernel, bootloader, sshd</h3>
+<pre><code>sorcery update
+scribe update &amp;&amp; cast smgl-archspecs
+sorcery                        <span class="c"># menu, Options: set the processor architecture before casting</span></code></pre>
+<p>Pick an architecture the VPS CPU supports. Avoid <code>native-*</code> if this root might later be copied to another machine.</p>
+<pre><code>cast -c binutils gcc gettext glibc   <span class="c"># rebuild the toolchain for the chosen architecture</span>
+cast -c elfutils
+cast -r linux                        <span class="c"># the kernel</span>
+cast -c grub2                        <span class="c"># answer i386-pc on a BIOS VPS</span>
+cast openssh</code></pre>
+<p>Then check that the boot runlevel is the headless one and that sshd is in it:</p>
+<pre><code>grep DEFAULT_RUNLEVEL /etc/sysconfig/init     <span class="c"># wants to be 3</span>
+ls /etc/init.d/runlevels/%3/sshd              <span class="c"># the spell's init script, enabled</span></code></pre>
+
+<div class="side">
+  <div class="tag">Kernel checklist</div>
+  <p>No initramfs is built by default, so the kernel must be able to reach the root filesystem on its own. After <code>cast -r linux</code>, every line of this must end in <code>=y</code>:</p>
+  <pre><code>grep -E '^CONFIG_(PCI|VIRTIO|VIRTIO_PCI|VIRTIO_BLK|SCSI_VIRTIO|EXT4_FS|DEVTMPFS|DEVTMPFS_MOUNT|VGA_CONSOLE|SERIAL_8250_CONSOLE)=' /boot/config-*</code></pre>
+  <ul>
+    <li>Only what is needed to <em>reach</em> the root has to be built in: the virtio transport, the disk driver, the root filesystem and devtmpfs. Everything else, networking included, can be modules, because they are loaded from the root filesystem after it is mounted.</li>
+    <li><code>VIRTIO_BLK</code> covers disks that appear as <code>/dev/vda</code>; <code>SCSI_VIRTIO</code> covers virtio-scsi disks, which appear as <code>/dev/sda</code>. Include whichever the provider uses; the first block in section 2 shows it under <code>lsblk</code>.</li>
+    <li>Debian's kernel config is a ready-made list of what this VPS needs. It is kept in 6.1.</li>
+    <li>Alternative: cast <code>dracut</code> (or enable the <code>linux-initramfs</code> dependency) and the kernel spell builds <code>/boot/initrd.img-&lt;version&gt;</code>; the drivers may then be modules, and the menu entries below need an <code>initrd</code> line.</li>
+    <li>If the kernel spell asks to update the bootloader, saying yes only writes <code>/boot/grub/grub.cfg</code> inside the chroot. It does not touch the MBR.</li>
+  </ul>
+</div>
+
+<p>Do <strong>not</strong> run <code>grub-install</code> yet. Debian's GRUB stays in charge until Source Mage has booted once.</p>
+
+<h3><span class="num">4.5</span>Leave the chroot</h3>
+<pre><code>exit
+umount /mnt/smgl/dev/pts /mnt/smgl/dev /mnt/smgl/sys /mnt/smgl/proc
+ls /mnt/smgl/boot/vmlinuz-*          <span class="c"># note the version; partition 2 stays mounted for now</span></code></pre>
+
+<h3><span class="num">4.6</span>A boot entry in Debian's GRUB</h3>
+<p>Source Mage kernels are installed as <code>/boot/vmlinuz-&lt;version&gt;</code>, next to <code>config-&lt;version&gt;</code> and <code>System.map-&lt;version&gt;</code>. Add this to <code>/etc/grub.d/40_custom</code> on Debian, below the <code>exec tail</code> line, which must stay:</p>
+<div class="fname">/etc/grub.d/40_custom (Debian)</div>
+<pre class="file"><code>menuentry 'Source Mage (vda2)' {
+	insmod ext2
+	set root='hd0,msdos2'
+	linux	/boot/vmlinuz-7.3.8 root=/dev/vda2 ro
+}</code></pre>
+<pre><code>update-grub                                <span class="c"># Debian's grub-mkconfig -o /boot/grub/grub.cfg</span>
+umount /mnt/smgl
+grub-reboot 'Source Mage (vda2)'           <span class="c"># boot it once; Debian stays the default</span>
+reboot</code></pre>
+<div class="cols small">
+<ul>
+  <li><code>root=/dev/vda2</code>, not <code>root=UUID=...</code>: without an initramfs the kernel cannot resolve a UUID. <code>root=PARTUUID=...</code> also works.</li>
+  <li>There is no <code>initrd</code> line unless one was built in 4.4.</li>
+  <li><code>insmod ext2</code> handles ext2, ext3 and ext4. Use <code>insmod xfs</code> or <code>insmod btrfs</code> for those filesystems.</li>
+  <li><code>hd0,msdos2</code> means first disk, partition 2, whether Linux calls it <code>/dev/vda</code> or <code>/dev/sda</code>.</li>
+  <li><code>grub-reboot</code> sets GRUB's one-shot <code>next_entry</code>. If Source Mage does not come up, a reboot from the panel lands back in Debian. To make Source Mage the permanent default instead, put <code>GRUB_DEFAULT='Source Mage (vda2)'</code> in <code>/etc/default/grub</code> and run <code>update-grub</code> again.</li>
+  <li>If Debian has <code>os-prober</code> installed, <code>update-grub</code> may add a second, auto-detected entry for Source Mage. That is harmless; the manual entry is the one named above.</li>
+</ul>
+</div>
+
+<h3><span class="num">4.7</span>First boot</h3>
+<p>Watch the console: Debian's menu, the Source Mage entry, kernel messages, a login prompt. Then:</p>
+<pre><code>findmnt /                               <span class="c"># /dev/vda2</span>
+findmnt /srv                            <span class="c"># /dev/vda4</span>
+ip -4 addr show scope global
+ping -c3 sourceforge.net</code></pre>
+<p>The official guide's post-install steps apply now: <code>sorcery update</code>, <code>scribe update</code>, and optionally <code>sorcery rebuild</code> to recompile everything installed in the image for the VPS CPU. The rebuild is slow on a VPS and can wait.</p>
+
+<!-- ═══════════════ 5 ═══════════════ -->
+<h2 data-short="Stage 3 · Takeover" class="newpage"><span class="num">05 — STAGE 3</span>The hostile takeover of GRUB</h2>
+
+<div class="pull"><span class="q">“</span>Until now the boot chain ran through partition 1. After the takeover, partition 2 is all that is needed to boot. Debian is reduced to a menu entry.<span class="q">”</span></div>
+
+<p>The “hostile takeover” is installing Source Mage's own GRUB over Debian's. Until now the boot chain ran through partition 1 (Debian's GRUB in the MBR, Debian's <code>grub.cfg</code>). All of what follows runs on the booted Source Mage.</p>
+
+<ol class="steps">
+  <li><p><strong>Keep a way back into Debian.</strong> Add to <code>/etc/grub.d/40_custom</code>, below the <code>exec tail</code> line:</p>
+<pre class="file"><code>menuentry 'Debian GNU/Linux (vda1)' {
+	insmod ext2
+	set root='hd0,msdos1'
+	linux	/vmlinuz root=UUID=11111111-2222-3333-4444-555555555555 ro quiet
+	initrd	/initrd.img
+}</code></pre>
+  <p>Replace the UUID with the output of <code>blkid -s UUID -o value /dev/vda1</code>. <code>/vmlinuz</code> and <code>/initrd.img</code> are the symlinks Debian keeps at the top of its root filesystem; they follow its newest kernel.</p></li>
+  <li><p><strong>Stop the auto-detection</strong> of other systems, which would list the Debian partition again on its own. Add a line to <code>/etc/default/grub</code>:</p>
+<pre class="file"><code>GRUB_DISABLE_OS_PROBER=true</code></pre></li>
+  <li><p><strong>Generate the menu and install:</strong></p>
+<pre><code>grub-mkconfig -o /boot/grub/grub.cfg
+grub-install /dev/vda</code></pre>
+  <p><code>grub-install</code> should end with <code>Installation finished. No error reported.</code></p></li>
+  <li><p><strong>Reboot.</strong> The menu now lists Source Mage's own kernels first and Debian as the extra entry. That menu comes from partition 2, which is the proof that the takeover worked.</p></li>
+</ol>
+<p>Keep the Debian entry until Stage 4 is finished.</p>
+
+<!-- ═══════════════ 6 ═══════════════ -->
+<h2 data-short="Stage 4 · Fallback" class="newpage"><span class="num">06 — STAGE 4</span>Second pivot: the fallback</h2>
+
+<p class="standfirst" style="font-size:12.5pt">Goal: partition 1 becomes a second, independent Source Mage root. If the primary is broken, the fallback boots, mounts the same <code>/srv</code> and carries on.</p>
+
+<h3><span class="num">6.1</span>Empty partition 1</h3>
+<pre><code>mkdir -p /mnt/pivot1
+mount /dev/vda1 /mnt/pivot1
+findmnt -R /mnt/pivot1</code></pre>
+<p>The last command must show exactly one filesystem:</p>
+<pre class="file"><code>TARGET       SOURCE      FSTYPE  OPTIONS
+/mnt/pivot1  /dev/vda1   ext4    rw,relatime</code></pre>
+<p>If rows for <code>/mnt/pivot1/dev</code>, <code>/mnt/pivot1/proc</code> or similar appear underneath, unmount those first. Keep what is worth keeping from Debian before it goes:</p>
+<pre><code>mkdir /root/debian-leftovers
+cp /mnt/pivot1/boot/config-* /mnt/pivot1/etc/network/interfaces /root/debian-leftovers/</code></pre>
+
+<div class="warn">
+  <span class="tag">CAUTION · OPTION 1</span>
+  <p><strong>Delete Debian's files in place.</strong> The filesystem and its UUID survive.</p>
+  <pre><code>rm -rf /mnt/pivot1/{*,.[!.]*,..?*}</code></pre>
+  <ul>
+    <li>Run it only after the <code>findmnt</code> check above. With a bind-mounted <code>/proc</code> or <code>/dev</code> left underneath, <code>rm -rf</code> walks straight into the running system's device nodes and kernel interfaces.</li>
+    <li>The brace pattern also removes dotfiles at the top level, which a plain <code>/mnt/pivot1/*</code> leaves behind.</li>
+    <li><code>lost+found</code> goes too; <code>fsck</code> recreates it.</li>
+  </ul>
+</div>
+
+<div class="warn">
+  <span class="tag">CAUTION · OPTION 2</span>
+  <p><strong>Start from an empty filesystem.</strong> It cannot walk into other mounts.</p>
+  <pre><code>umount /mnt/pivot1
+mkfs.ext4 -L fallback /dev/vda1
+mount /dev/vda1 /mnt/pivot1</code></pre>
+  <p>The filesystem gets a new UUID, so anything addressing partition 1 by UUID has to be updated. In this guide that is only the Debian menu entry, which disappears in 6.4.</p>
+</div>
+
+<h3><span class="num">6.2</span>Get a prebuilt Source Mage</h3>
+<p>“Precompiled” means a complete Source Mage root that was built elsewhere, so that nothing has to be compiled on the VPS a second time. Two sources:</p>
+
+<h4>A — Built on another machine</h4>
+<p>For instance in a chroot on a workstation. Package it like the official chroot images, which are the same thing — a tarball of a live system:</p>
+<pre><code>TARBALL="smgl-vps-$(date +%Y%m%d).tar.xz"
+tar --numeric-owner --xattrs --xattrs-include='*.*' --one-file-system -C /mnt/smgl -cf - . \
+  | xz -T0 -6 &gt; "$TARBALL"
+sha512sum "$TARBALL" &gt; "$TARBALL.sha512"
+scp "$TARBALL" "$TARBALL.sha512" root@192.0.2.10:/root/</code></pre>
+<p><code>--one-file-system</code> leaves out everything that is a separate mount in the tree (<code>/dev</code>, <code>/proc</code>, <code>/sys</code>, <code>/run</code>, and any separate <code>/srv</code> or <code>/boot</code>): the directories are kept, their contents are not. Add <code>--exclude=./var/cache/sorcery --exclude=./root/.cache</code> to shrink the archive. For a large image over an unreliable link, <code>rsync -P --partial</code> resumes where <code>scp</code> does not.</p>
+
+<div class="side">
+  <div class="tag">Such a tree boots on the VPS only if</div>
+  <ul>
+    <li>it is x86_64, like the VPS;</li>
+    <li><code>ARCHITECTURE</code> in <code>/etc/sorcery/local/config</code> (the <code>sorcery</code> menu sets it too) is no newer than the VPS CPU. A tree built for a newer micro-architecture dies with <code>Illegal instruction</code> sooner or later;</li>
+    <li><code>/boot</code> contains a kernel that passes the checklist in 4.4.</li>
+  </ul>
+  <p>Hostname, <code>/etc/fstab</code>, the IP address, SSH host keys and the GRUB config all come from the build machine. They are fixed in 6.3.</p>
+</div>
+
+<h4>B — A clone of partition 2</h4>
+<p>Made on the VPS itself. Stop databases and other heavy writers first.</p>
+<pre><code>tar --numeric-owner --xattrs --xattrs-include='*.*' --one-file-system -C / -cf - . \
+  | tar --numeric-owner --xattrs --xattrs-include='*.*' -C /mnt/pivot1 -xf -</code></pre>
+<p>A clone carries the primary's hostname, SSH host keys and Sorcery state. For a standby root that only ever runs when the primary cannot, that is usually what you want: it comes up as the same machine. It is only as good as the primary was at the moment of the copy.</p>
+
+<p>Unpack method A, on the VPS:</p>
+<pre><code>cd /root
+sha512sum -c smgl-vps-YYYYMMDD.tar.xz.sha512
+tar xJf smgl-vps-YYYYMMDD.tar.xz --xattrs-include='*.*' --numeric-owner -C /mnt/pivot1</code></pre>
+
+<h3><span class="num">6.3</span>Install it and adapt it to partition 1</h3>
+<pre><code>mount --bind /dev  /mnt/pivot1/dev
+mount --bind /sys  /mnt/pivot1/sys
+mount -t proc none /mnt/pivot1/proc
+chroot /mnt/pivot1
+export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"</code></pre>
+<p>Inside the chroot:</p>
+<ul>
+  <li><code>passwd root</code></li>
+  <li><code>/etc/fstab</code>: the same virtual-filesystem lines, and the real ones swapped around:
+<pre class="file"><code>/dev/vda1  /              ext4    defaults,noatime  0 1
+/dev/vda2  /mnt/primary   ext4    noauto,noatime    0 2
+/dev/vda3  none           swap    sw               0 0
+/dev/vda4  /srv           ext4    defaults,noatime  0 2</code></pre></li>
+  <li><code>/etc/hostname</code> and <code>/etc/hosts</code>: for instance <code>vps-fallback.example.org</code>, so the prompt tells you which root you are on.</li>
+  <li><code>/etc/network/interfaces</code>: the same address as the primary. Only one of the two ever runs.</li>
+  <li>sshd: <code>ls /etc/init.d/runlevels/%3/sshd</code> must exist. If the tree came from another machine, give it its own host keys: <code>rm -f /etc/ssh/ssh_host_* &amp;&amp; ssh-keygen -A</code>.</li>
+  <li>The kernel: <code>ls /boot/vmlinuz-*</code>, and run the <code>grep</code> from 4.4 against this root's <code>/boot/config-*</code>.</li>
+  <li>If the tree came from another machine, run a few binaries (<code>gcc --version</code>, <code>openssl version</code>, ...). <code>Illegal instruction</code> here means the architecture is too new for the VPS, and the tree has to be rebuilt.</li>
+  <li>Prepare the fallback to serve as the <em>only</em> system if it ever has to. Add the primary's entry to its <code>/etc/grub.d/40_custom</code>, below the <code>exec tail</code> line, with the primary's kernel version:
+<pre class="file"><code>menuentry 'Source Mage primary (vda2)' {
+	insmod ext2
+	set root='hd0,msdos2'
+	linux	/boot/vmlinuz-7.3.8 root=/dev/vda2 ro
+}</code></pre></li>
+</ul>
+<p>Leave the chroot:</p>
+<pre><code>exit
+umount /mnt/pivot1/dev /mnt/pivot1/sys /mnt/pivot1/proc
+ls /mnt/pivot1/boot/vmlinuz-*          <span class="c"># the fallback's kernel version, needed next</span>
+umount /mnt/pivot1</code></pre>
+
+<h3><span class="num">6.4</span>Add the fallback to the menu</h3>
+<p>The menu lives on partition 2, because that is where GRUB reads its configuration from. On the primary, replace the Debian entry in <code>/etc/grub.d/40_custom</code> with the fallback, using the version just noted:</p>
+<div class="fname">/etc/grub.d/40_custom (primary)</div>
+<pre class="file"><code>menuentry 'Source Mage fallback (vda1)' {
+	insmod ext2
+	set root='hd0,msdos1'
+	linux	/boot/vmlinuz-7.3.8 root=/dev/vda1 ro
+}</code></pre>
+<pre><code>grub-mkconfig -o /boot/grub/grub.cfg</code></pre>
+<p>This entry is not maintained automatically. <code>grub-mkconfig</code> only lists the kernels in its <em>own</em> <code>/boot</code>, so whenever a new kernel is cast on the fallback, the entry has to be updated by hand.</p>
+
+<h3><span class="num">6.5</span>Test it</h3>
+<pre><code>grub-editenv /boot/grub/grubenv set 'next_entry=Source Mage fallback (vda1)'
+reboot</code></pre>
+<p>On the fallback, verify, then give it a menu of its own:</p>
+<pre><code>findmnt /                               <span class="c"># /dev/vda1</span>
+findmnt /srv                            <span class="c"># /dev/vda4</span>
+ip -4 addr show scope global
+grub-mkconfig -o /boot/grub/grub.cfg    <span class="c"># ready for the day GRUB has to move here</span>
+reboot                                  <span class="c"># back to the primary: next_entry is one-shot</span></code></pre>
+<p>The fallback does not own the bootloader, but keep <code>grub2</code> cast on it, at the same version as on the primary. Its <code>/boot/grub</code> is what makes recovery possible when partition 2 is the broken one (section 9).</p>
+
+<!-- ═══════════════ 7 ═══════════════ -->
+<h2 data-short="Living with two roots"><span class="num">07 — LIVING WITH TWO ROOTS</span>One VPS, two Source Mage installs</h2>
+
+<div class="pull"><span class="q">“</span>The price is compiling everything twice. The payoff is a spare root that boots in seconds with <code>/srv</code> intact.<span class="q">”</span></div>
+
+<div class="cols">
+<ul>
+  <li><strong>What is shared:</strong> partition 4 at <code>/srv</code>, and the swap. Everything else — <code>/etc</code>, <code>/var</code>, <code>/home</code>, <code>/usr</code> — exists twice.</li>
+  <li><strong>State outside <code>/srv</code> is not shared.</strong> A database under <code>/var/lib</code>, mail under <code>/var/spool</code>, container storage: all of it is gone when the fallback boots. Decide per service whether its state moves under <code>/srv</code> (with a symlink from the original location) or is simply accepted as lost.</li>
+  <li><strong>Keep the two roots compatible.</strong> Both must be able to read what is on <code>/srv</code>. For a database that means the same major version, so update both from the same grimoire state rather than one today and the other next month.</li>
+  <li><strong>Two roots, two updates.</strong> Every <code>sorcery rebuild</code> or upgrade is done twice. Ways to cut that down: distcc or icecream to a machine at home; or Sorcery's package cache — with archiving on, built spells are kept in <code>/var/cache/sorcery</code>, and a cache shared through <code>/srv</code> would let the second root install from cache instead of recompiling. Both roots run on the same CPU, so one cache suits both. The cache idea was not tested here.</li>
+  <li><strong>Configuration drift.</strong> <code>/etc</code> is not shared. Keep configurations in a git repository, or sync a whitelist with <code>rsync</code>.</li>
+  <li><strong>Which root is this?</strong> <code>findmnt -no SOURCE /</code> prints <code>/dev/vda2</code> on the primary and <code>/dev/vda1</code> on the fallback; different hostnames make it visible in the prompt.</li>
+</ul>
+</div>
+
+<!-- ═══════════════ 8 ═══════════════ -->
+<h2 data-short="Arm &amp; disarm"><span class="num">08 — IDEA · NOT YET TESTED</span>Arm &amp; disarm: automatic fallback on a failed boot</h2>
+
+<p>A script that, when a boot fails, tells GRUB to start the other partition next time. This is not built yet: what follows is a design sketch for it, and <strong>it has not been tested</strong>.</p>
+
+<div class="armflow">
+  <div><b>EARLY IN BOOT · ARM</b>As soon as the root filesystem is writable, set <code>next_entry</code> to the <em>other</em> root: “if this boot does not finish, the next one goes to the other side.”</div>
+  <div class="arrow">→</div>
+  <div><b>LATE IN BOOT · DISARM</b>After a health check has passed, remove <code>next_entry</code> again.</div>
+  <div class="arrow">→</div>
+  <div class="fail"><b>IF IT FAILS BETWEEN</b>The variable stays set and the next reboot starts the other root, where the same two scripts run with the roles swapped.</div>
+</div>
+
+<h4>What it relies on</h4>
+<ul>
+  <li>The <code>grub.cfg</code> generated by <code>grub-mkconfig</code> honours <code>next_entry</code> (the standard block at the top of the file); the menu still appears, with the other root preselected, so you can override it at the console.</li>
+  <li><code>grubenv</code> sits on a filesystem GRUB can write, ext4 for instance.</li>
+  <li>Both roots are entries in the <em>same</em> <code>grub.cfg</code>, the one on partition 2, with exactly the titles used in the scripts.</li>
+  <li><code>grub-editenv FILENAME set NAME=VALUE</code> is the command; on this GRUB the file name is not optional.</li>
+</ul>
+
+<div class="side dark">
+  <div class="tag">One trap</div>
+  <p>GRUB reads only one <code>grubenv</code>: the one on the partition that owns it, partition 2. When the <em>fallback</em> is running, its own <code>/boot/grub/grubenv</code> is ignored, so the scripts have to edit partition 2's copy through <code>/mnt/primary</code> (the <code>noauto</code> entry from 6.3).</p>
+</div>
+
+<div class="fname">/etc/init.d/runlevels/%S/grub-fallback-arm</div>
+<pre><code>#!/bin/bash
+<span class="c"># Arm the fallback: if this boot never completes, the next one boots OTHER.</span>
+OTHER='Source Mage fallback (vda1)'      <span class="c"># on the fallback root: 'Source Mage primary (vda2)'</span>
+
+RUNLEVEL=S
+NEEDS='+local_fs'
+. /etc/init.d/smgl_init
+
+start() {
+  local env=/boot/grub/grubenv
+  if [ "$(findmnt -no SOURCE /)" != /dev/vda2 ]; then
+    mkdir -p /mnt/primary
+    mount /mnt/primary 2&gt;/dev/null || return 1
+    env=/mnt/primary/boot/grub/grubenv
+  fi
+  grub-editenv "$env" set "next_entry=$OTHER" &amp;&amp; evaluate_retval
+}
+stop() { true; }</code></pre>
+
+<div class="fname">/etc/init.d/runlevels/%3/grub-fallback-disarm</div>
+<pre><code>#!/bin/bash
+<span class="c"># Disarm the fallback once this boot has proved itself.</span>
+RUNLEVEL=3
+NEEDS='+network +remote_fs sshd'
+. /etc/init.d/smgl_init
+
+healthy() {
+  ss -ltn | grep -q ':22 ' || return 1                        <span class="c"># sshd is listening</span>
+  <span class="c"># curl -fsS -m 5 http://127.0.0.1/ &gt;/dev/null || return 1   # a service under /srv answers</span>
+}
+
+start() {
+  local waited=0 env=/boot/grub/grubenv
+  until healthy; do
+    ((waited += 5))
+    if ((waited &gt;= 180)); then print_status failure; return 1; fi
+    sleep 5
+  done
+  if [ "$(findmnt -no SOURCE /)" != /dev/vda2 ]; then
+    mkdir -p /mnt/primary
+    mount /mnt/primary 2&gt;/dev/null || return 1
+    env=/mnt/primary/boot/grub/grubenv
+  fi
+  grub-editenv "$env" unset next_entry &amp;&amp; evaluate_retval
+}
+stop() { true; }</code></pre>
+
+<p><code>chmod 755</code> both. They follow the conventions of the spell-shipped scripts in the same directories: <code>RUNLEVEL</code> and <code>NEEDS</code> at the top, <code>smgl_init</code> sourced, then <code>start</code> and <code>stop</code>. The <code>%S</code> one runs after local filesystems are mounted; the <code>%3</code> one runs after sshd has been started and then waits for the health check. Neither is marked essential, so a failure is logged and the boot goes on.</p>
+
+<p>Check without rebooting:</p>
+<pre><code>/etc/init.d/runlevels/%S/grub-fallback-arm start
+grub-editenv /boot/grub/grubenv list          <span class="c"># next_entry=...</span>
+/etc/init.d/runlevels/%3/grub-fallback-disarm start
+grub-editenv /boot/grub/grubenv list          <span class="c"># empty again</span></code></pre>
+
+<h4>Limits</h4>
+<ul>
+  <li>Something has to trigger the reboot. A kernel panic can be made to: add <code>panic=10</code> to the kernel command line (<code>GRUB_CMDLINE_LINUX</code> in <code>/etc/default/grub</code>, then <code>grub-mkconfig</code>). A system that merely hangs needs a watchdog the VPS actually exposes; otherwise it is a press on “reboot” in the panel.</li>
+  <li>A kernel that fails before <code>init</code> runs never arms anything. Covering that needs the bookkeeping on GRUB's side instead — a “boot not yet confirmed” variable written by <code>grub.cfg</code> and cleared by the healthy system.</li>
+</ul>
+
+<!-- ═══════════════ 9 ═══════════════ -->
+<h2 data-short="Troubleshooting"><span class="num">09 — TROUBLESHOOTING</span>When the console goes dark</h2>
+
+<div class="trouble">
+  <div class="tcard"><div class="sym">Console goes dark after “Loading Linux …”</div><div class="k">Likely cause</div><p>Kernel cannot reach the root disk: virtio or ext4 built as modules, or the wrong disk driver.</p><div class="k">Fix</div><p>Reboot, choose Debian (or the other root), <code>cast -r linux</code> and re-check 4.4.</p></div>
+  <div class="tcard"><div class="sym">Boots, but no network</div><div class="k">Likely cause</div><p>Interface name differs from <code>/etc/network/interfaces</code>, or the network spell is not enabled.</p><div class="k">Fix</div><p><code>ip link</code> for the real name; <code>ls /etc/init.d/runlevels/%3/network</code>.</p></div>
+  <div class="tcard"><div class="sym">Logins refused at the console</div><div class="k">Likely cause</div><p>No root password was set in the chroot.</p><div class="k">Fix</div><p>Boot the other root, chroot in, <code>passwd root</code>.</p></div>
+  <div class="tcard"><div class="sym"><code>error: file not found</code> for the fallback's kernel</div><div class="k">Likely cause</div><p>New kernel cast on the fallback, menu entry not updated.</p><div class="k">Fix</div><p>Update <code>/etc/grub.d/40_custom</code> on the primary, <code>grub-mkconfig</code>.</p></div>
+  <div class="tcard"><div class="sym"><code>Illegal instruction</code> after installing a prebuilt tree</div><div class="k">Likely cause</div><p>Built for a newer CPU than the VPS has.</p><div class="k">Fix</div><p>Rebuild with an older <code>ARCHITECTURE</code>.</p></div>
+  <div class="tcard"><div class="sym"><code>grub rescue&gt;</code> prompt at boot</div><div class="k">Likely cause</div><p>GRUB cannot read partition 2, where its modules and configuration live.</p><div class="k">Fix</div><p>See below.</p></div>
+</div>
+
+<p>At the <code>grub rescue&gt;</code> prompt, point GRUB at the fallback's <code>/boot/grub</code>, which is why <code>grub2</code> must stay cast there:</p>
+<pre><code><span class="p">grub rescue&gt;</span> set root=(hd0,msdos1)
+<span class="p">grub rescue&gt;</span> set prefix=($root)/boot/grub
+<span class="p">grub rescue&gt;</span> insmod normal
+<span class="p">grub rescue&gt;</span> normal</code></pre>
+<p>The fallback's own menu appears (the one generated in 6.5). Once booted into the fallback, <code>grub-install /dev/vda</code> moves the bootloader there, and the roles of the two roots are swapped until the broken one is repaired.</p>
+
+<!-- ═══════════════ 10 ═══════════════ -->
+<h2 data-short="What was checked"><span class="num">10 — WHAT WAS CHECKED, AND WHERE</span>The paper trail</h2>
+
+<p>The procedure in this guide was performed on a live VPS; the table records what each part of the written guide was cross-checked against while it was documented.</p>
+
+<table>
+  <thead><tr><th style="width:52%">What</th><th>Checked against</th></tr></thead>
+  <tbody>
+    <tr><td>Image name, URL, and the format of the <code>.sha512</code> and <code>.sig</code> sidecar files</td><td>Directory listing of <code>download.sourcemage.org/image/official/test/</code></td></tr>
+    <tr><td>Chroot steps: bind mounts, <code>passwd root</code>, toolchain rebuild order, <code>cast -c elfutils</code>, <code>cast -r linux</code>, <code>cast -c grub2</code>, <code>grub-mkconfig</code>, <code>grub-install</code>, post-install advice</td><td>The official chroot install guide</td></tr>
+    <tr><td>Kernel file names and symlinks in <code>/boot</code>; optional initramfs through <code>dracut</code> or <code>linux-initramfs</code>; the kernel spell writing <code>grub.cfg</code> when asked</td><td>The <code>linux</code> spell's <code>INSTALL</code>, <code>FINAL</code> and <code>UPDATE_BOOTLOADER</code></td></tr>
+    <tr><td><code>grub2</code> spell: platform question; running <code>grub-mkconfig</code> and <code>grub-install</code> by hand</td><td>The <code>grub2</code> spell's <code>CONFIGURE</code> and <code>FINAL</code></td></tr>
+    <tr><td><code>next_entry</code> handling in generated configurations; <code>grub-editenv FILENAME set NAME=VALUE</code></td><td><code>/etc/grub.d/00_header</code> and <code>grub-editenv --help</code>, GRUB 2.14</td></tr>
+    <tr><td><code>fstab</code> layout with its virtual-filesystem lines, <code>interfaces</code> syntax, <code>/etc/sysconfig/init</code>, runlevel directories, init-script conventions</td><td>A locally built Source Mage tree</td></tr>
+    <tr><td>A kernel config with virtio and ext4 built in boots a KVM guest</td><td><code>grep</code> over that tree's <code>/boot/config-*</code></td></tr>
+    <tr><td>The Debian side: installer partitioning, <code>update-grub</code>, <code>grub-reboot</code>, the <code>/vmlinuz</code> and <code>/initrd.img</code> symlinks</td><td>Standard Debian behaviour; not re-verified</td></tr>
+  </tbody>
+</table>
+
+<p>The local tree checked reports itself as OscillateOS 3.7, a fork of Source Mage, with <code>grub2</code> 2.14, <code>linux</code> 7.3.8, <code>ifupdown</code> 0.8.45 and <code>openssh</code> 10.6p2. A stock Source Mage chroot image may differ in details.</p>
+
+<h4>Sources</h4>
+<ul class="sources">
+  <li><a href="https://sourcemage.org/Install/Chroot">Source Mage: chroot install guide</a> — sourcemage.org/Install/Chroot</li>
+  <li><a href="https://sourcemage.org/Download">Source Mage: download page</a> — sourcemage.org/Download</li>
+  <li><a href="https://sourcemage.org/Intro">Source Mage: introduction and terminology</a> — sourcemage.org/Intro</li>
+</ul>
+
+<div class="endmark">■ ■ ■</div>
+</body>
+</html>
